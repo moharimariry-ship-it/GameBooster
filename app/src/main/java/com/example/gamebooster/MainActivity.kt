@@ -2,10 +2,12 @@ package com.example.gamebooster
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -13,30 +15,30 @@ import android.os.IBinder
 import android.provider.Settings
 import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.Spinner
 import android.widget.TextView
 import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
 
-    data class GameApp(val pkg: String, val label: String) {
-        override fun toString() = label
-    }
+    data class GameApp(val pkg: String, val label: String, val system: Boolean)
 
     private var service: IUserService? = null
     private var binding = false
     private var busy = false
+    private var apps = listOf<GameApp>()
 
     private lateinit var tvStatus: TextView
     private lateinit var tvLog: TextView
-    private lateinit var btnPerm: Button
-    private lateinit var btnBoost: Button
-    private lateinit var btnCompile: Button
-    private lateinit var btnRestore: Button
-    private lateinit var spGame: Spinner
+    private lateinit var etGame: AutoCompleteTextView
     private lateinit var cbDnd: CheckBox
+    private lateinit var btnPlay: Button
+    private lateinit var btnRestore: Button
+    private lateinit var btnPower: Button
+    private lateinit var btnDndAccess: Button
+    private lateinit var btnShizuku: Button
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, UserService::class.java.name))
@@ -51,10 +53,6 @@ class MainActivity : Activity() {
             binding = false
             if (binder != null && binder.pingBinder()) {
                 service = IUserService.Stub.asInterface(binder)
-                Thread {
-                    val (_, id) = sh("id")
-                    log("Disambung. Dijalankan sebagai: $id")
-                }.start()
             }
             refresh()
         }
@@ -76,19 +74,28 @@ class MainActivity : Activity() {
 
         tvStatus = findViewById(R.id.tvStatus)
         tvLog = findViewById(R.id.tvLog)
-        btnPerm = findViewById(R.id.btnPerm)
-        btnBoost = findViewById(R.id.btnBoost)
-        btnCompile = findViewById(R.id.btnCompile)
-        btnRestore = findViewById(R.id.btnRestore)
-        spGame = findViewById(R.id.spGame)
+        etGame = findViewById(R.id.etGame)
         cbDnd = findViewById(R.id.cbDnd)
+        btnPlay = findViewById(R.id.btnPlay)
+        btnRestore = findViewById(R.id.btnRestore)
+        btnPower = findViewById(R.id.btnPower)
+        btnDndAccess = findViewById(R.id.btnDndAccess)
+        btnShizuku = findViewById(R.id.btnShizuku)
 
-        spGame.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, loadGames())
+        apps = loadApps()
+        etGame.setAdapter(
+            ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, apps.map { it.label })
+        )
+        etGame.threshold = 1
+        etGame.setText(getSharedPreferences("gb", MODE_PRIVATE).getString("last", "") ?: "")
 
-        btnPerm.setOnClickListener { Shizuku.requestPermission(1001) }
-        btnBoost.setOnClickListener { boost() }
-        btnCompile.setOnClickListener { compileGame() }
+        btnPlay.setOnClickListener { play() }
         btnRestore.setOnClickListener { restore() }
+        btnPower.setOnClickListener { grantPower() }
+        btnDndAccess.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        }
+        btnShizuku.setOnClickListener { Shizuku.requestPermission(1001) }
 
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         Shizuku.addBinderDeadListener(binderDead)
@@ -109,32 +116,40 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    // ------------------------------------------------------------ status
+
+    private fun hasSecure(): Boolean =
+        checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+
+    private fun dndGranted(): Boolean =
+        getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+
     private fun refresh() = runOnUiThread {
         val alive = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
-        var ready = false
-        btnPerm.visibility = View.GONE
+        var perm = false
+        if (alive) {
+            perm = try {
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            } catch (_: Throwable) { false }
+            if (perm && service == null) bindService()
+        }
+        val full = service != null
+        val secure = hasSecure()
+        val dnd = dndGranted()
 
-        if (!alive) {
-            tvStatus.text = "❌ Shizuku tidak aktif.\nBuka app Shizuku dan tekan Start (Wireless debugging atau ADB)."
-        } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            if (Shizuku.shouldShowRequestPermissionRationale()) {
-                tvStatus.text = "❌ Kebenaran ditolak.\nBuka app Shizuku > Authorized apps > benarkan Game Booster."
-            } else {
-                tvStatus.text = "⚠️ Belum diberi kebenaran Shizuku."
-                btnPerm.visibility = View.VISIBLE
-            }
-        } else if (service == null) {
-            tvStatus.text = "⏳ Menyambung ke Shizuku..."
-            bindService()
-        } else {
-            tvStatus.text = "✅ Sedia. Arahan dijalankan dengan kuasa shell."
-            ready = true
+        tvStatus.text = buildString {
+            append(if (full) "Mod: PENUH (Shizuku aktif)\n" else "Mod: RINGAN (tanpa Shizuku)\n")
+            append("Ubah animasi: ").append(if (secure || full) "✅\n" else "❌ (perlu kuasa kekal)\n")
+            append("DND: ").append(if (dnd || full) "✅" else "❌ (perlu akses DND)")
         }
 
-        val enabled = ready && !busy && spGame.adapter.count > 0
-        btnBoost.isEnabled = enabled
-        btnCompile.isEnabled = enabled
-        btnRestore.isEnabled = enabled
+        val rationale = try { Shizuku.shouldShowRequestPermissionRationale() } catch (_: Throwable) { true }
+        btnShizuku.visibility = if (alive && !perm && !rationale) View.VISIBLE else View.GONE
+        btnPower.visibility = if (full && (!secure || !dnd)) View.VISIBLE else View.GONE
+        btnDndAccess.visibility = if (!dnd && !full) View.VISIBLE else View.GONE
+        btnPlay.isEnabled = !busy
+        btnRestore.isEnabled = !busy
+        btnPower.isEnabled = !busy
     }
 
     private fun bindService() {
@@ -144,24 +159,39 @@ class MainActivity : Activity() {
             Shizuku.bindUserService(userServiceArgs, conn)
         } catch (e: Throwable) {
             binding = false
-            log("Gagal bind service: ${e.message}")
         }
     }
 
-    private fun loadGames(): List<GameApp> {
+    // ------------------------------------------------------------ helpers
+
+    private fun loadApps(): List<GameApp> {
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         return packageManager.queryIntentActivities(i, 0)
-            .map { GameApp(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
+            .map {
+                GameApp(
+                    it.activityInfo.packageName,
+                    it.loadLabel(packageManager).toString(),
+                    (it.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                )
+            }
             .filter { it.pkg != packageName }
             .distinctBy { it.pkg }
             .sortedBy { it.label.lowercase() }
     }
 
-    private fun selectedGame(): GameApp? = spGame.selectedItem as? GameApp
+    private fun norm(s: String) = s.lowercase().replace(" ", "")
+
+    private fun findGame(query: String): GameApp? {
+        val q = norm(query)
+        if (q.isEmpty()) return null
+        return apps.firstOrNull { norm(it.label) == q }
+            ?: apps.firstOrNull { norm(it.label).startsWith(q) }
+            ?: apps.firstOrNull { norm(it.label).contains(q) }
+    }
 
     private fun sh(cmd: String): Pair<Int, String> {
-        val s = service ?: return -1 to "service belum bersambung"
+        val s = service ?: return -1 to "Shizuku tidak aktif"
         return try {
             val r = s.exec(cmd)
             val nl = r.indexOf('\n')
@@ -202,39 +232,97 @@ class MainActivity : Activity() {
         return set
     }
 
-    private fun boost() {
-        val game = selectedGame() ?: return
-        val dnd = cbDnd.isChecked
-        tvLog.text = ""
-        work {
-            val before = availMemMb()
-            log("RAM bebas sebelum: $before MB")
+    // ------------------------------------------------------------ enjin
 
+    private fun killOthers(game: String): Int {
+        val keep = protectedPackages(game)
+        if (service != null) {
             val (_, listing) = sh("pm list packages -3")
-            val keep = protectedPackages(game.pkg)
             val targets = listing.lines()
                 .map { it.removePrefix("package:").trim() }
                 .filter { it.isNotEmpty() && it !in keep }
-            if (targets.isNotEmpty()) {
-                val (code, out) = sh(targets.joinToString("; ") { "am force-stop $it" })
-                log("Force-stop ${targets.size} app (exit=$code) ${if (out.isNotEmpty()) out else ""}")
-            } else log("Tiada app untuk ditutup.")
+            if (targets.isNotEmpty()) sh(targets.joinToString("; ") { "am force-stop $it" })
+            return targets.size
+        }
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        var n = 0
+        for (a in apps) {
+            if (!a.system && a.pkg !in keep) {
+                am.killBackgroundProcesses(a.pkg)
+                n++
+            }
+        }
+        return n
+    }
 
-            if (Build.VERSION.SDK_INT >= 31) {
-                val (c, o) = sh("cmd game mode performance ${game.pkg} || cmd game set --mode 2 ${game.pkg}")
-                log(if (c == 0) "Game Mode: Performance ✔" else "Game Mode gagal (exit=$c): $o")
-            } else log("Game Mode dilangkau (perlu Android 12+).")
-
-            val (ac, _) = sh(
-                "settings put global window_animation_scale 0.5; " +
-                "settings put global transition_animation_scale 0.5; " +
-                "settings put global animator_duration_scale 0.5"
+    private fun setAnimations(scale: Float): Boolean {
+        if (hasSecure()) {
+            return try {
+                Settings.Global.putFloat(contentResolver, Settings.Global.WINDOW_ANIMATION_SCALE, scale)
+                Settings.Global.putFloat(contentResolver, Settings.Global.TRANSITION_ANIMATION_SCALE, scale)
+                Settings.Global.putFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, scale)
+                true
+            } catch (e: SecurityException) { false }
+        }
+        if (service != null) {
+            val (c, _) = sh(
+                "settings put global window_animation_scale $scale; " +
+                "settings put global transition_animation_scale $scale; " +
+                "settings put global animator_duration_scale $scale"
             )
-            log(if (ac == 0) "Animasi 0.5x ✔" else "Animasi gagal (exit=$ac)")
+            return c == 0
+        }
+        return false
+    }
+
+    /** Pulang: "ok", "perlu" (tiada kebenaran) atau "gagal". */
+    private fun setDnd(on: Boolean): String {
+        if (dndGranted()) {
+            getSystemService(NotificationManager::class.java).setInterruptionFilter(
+                if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                else NotificationManager.INTERRUPTION_FILTER_ALL
+            )
+            return "ok"
+        }
+        if (service != null) {
+            val (c, _) = sh("cmd notification set_dnd ${if (on) "priority" else "off"}")
+            return if (c == 0) "ok" else "gagal"
+        }
+        return "perlu"
+    }
+
+    // ------------------------------------------------------------ tindakan
+
+    private fun play() {
+        val query = etGame.text.toString().trim()
+        tvLog.text = ""
+        if (query.isEmpty()) { log("Taip nama game dulu."); return }
+        val game = findGame(query)
+        if (game == null) { log("Tiada app bernama \"$query\" dalam telefon."); return }
+        getSharedPreferences("gb", MODE_PRIVATE).edit().putString("last", game.label).apply()
+        val dnd = cbDnd.isChecked
+
+        work {
+            log("Game: ${game.label}")
+            val before = availMemMb()
+            log("RAM bebas sebelum: $before MB")
+
+            val n = killOthers(game.pkg)
+            log(if (service != null) "Force-stop $n app ✔" else "Tutup proses latar $n app (mod ringan, terhad)")
+
+            if (service != null && Build.VERSION.SDK_INT >= 31) {
+                val (c, o) = sh("cmd game mode performance ${game.pkg} || cmd game set --mode 2 ${game.pkg}")
+                log(if (c == 0) "Game Mode: Performance ✔" else "Game Mode gagal: $o")
+            }
+
+            log(if (setAnimations(0.5f)) "Animasi 0.5x ✔" else "Animasi: tiada kebenaran (tekan 'kuasa kekal')")
 
             if (dnd) {
-                val (dc, dout) = sh("cmd notification set_dnd priority")
-                log(if (dc == 0) "DND hidup ✔" else "DND gagal (exit=$dc): $dout")
+                when (setDnd(true)) {
+                    "ok" -> log("DND hidup ✔")
+                    "perlu" -> log("DND: belum dibenarkan (tekan 'Benarkan akses DND')")
+                    else -> log("DND gagal")
+                }
             }
 
             Thread.sleep(1500)
@@ -249,29 +337,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun compileGame() {
-        val game = selectedGame() ?: return
+    private fun grantPower() {
         tvLog.text = ""
         work {
-            log("Compile ${game.label} (mode speed). Ini boleh ambil beberapa minit, jangan tutup app...")
-            val (c, o) = sh("cmd package compile -m speed -f ${game.pkg}")
-            log(if (c == 0) "Siap ✔ $o" else "Gagal (exit=$c): $o")
+            val (c1, o1) = sh("pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+            log(if (c1 == 0) "Kuasa ubah animasi ✔" else "Gagal (exit=$c1): $o1")
+            val (c2, o2) = sh("cmd notification allow_dnd $packageName")
+            log(if (c2 == 0) "Kebenaran DND ✔" else "DND gagal (exit=$c2): $o2")
+            log("Selesai. Kuasa ini kekal walaupun Shizuku dibuang, selagi app tidak dinyahpasang.")
         }
     }
 
     private fun restore() {
-        val game = selectedGame()
         tvLog.text = ""
+        val game = findGame(etGame.text.toString())
         work {
-            sh(
-                "settings put global window_animation_scale 1.0; " +
-                "settings put global transition_animation_scale 1.0; " +
-                "settings put global animator_duration_scale 1.0"
-            )
-            log("Animasi 1.0x ✔")
-            val (dc, _) = sh("cmd notification set_dnd off")
-            log(if (dc == 0) "DND dimatikan ✔" else "DND gagal (exit=$dc)")
-            if (game != null && Build.VERSION.SDK_INT >= 31) {
+            log(if (setAnimations(1.0f)) "Animasi 1.0x ✔" else "Animasi: tiada kebenaran")
+            when (setDnd(false)) {
+                "ok" -> log("DND dimatikan ✔")
+                "perlu" -> log("DND: tiada kebenaran")
+                else -> log("DND gagal")
+            }
+            if (service != null && game != null && Build.VERSION.SDK_INT >= 31) {
                 sh("cmd game mode standard ${game.pkg} || cmd game set --mode 1 ${game.pkg}")
                 log("Game Mode: Standard ✔")
             }
