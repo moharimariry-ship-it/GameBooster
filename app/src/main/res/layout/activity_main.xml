@@ -22,25 +22,36 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
 
         <Button
-            android:id="@+id/btnPerm"
+            android:id="@+id/btnShizuku"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Beri kebenaran Shizuku"
+            android:text="Benarkan Shizuku (mod penuh)"
             android:visibility="gone" />
 
-        <TextView
-            android:layout_width="wrap_content"
+        <Button
+            android:id="@+id/btnPower"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Aktifkan kuasa kekal (sekali sahaja)"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnDndAccess"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Benarkan akses DND"
+            android:visibility="gone" />
+
+        <AutoCompleteTextView
+            android:id="@+id/etGame"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Pilih game:" />
-
-        <Spinner
-            android:id="@+id/spGame"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            android:hint="Taip nama game..."
+            android:singleLine="true" />
 
         <CheckBox
             android:id="@+id/cbDnd"
@@ -50,24 +61,15 @@
             android:text="Hidupkan Jangan Ganggu (DND)" />
 
         <Button
-            android:id="@+id/btnBoost"
+            android:id="@+id/btnPlay"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:enabled="false"
-            android:text="BOOST &amp; MAIN" />
-
-        <Button
-            android:id="@+id/btnCompile"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:enabled="false"
-            android:text="Optimize game (compile, ambil masa)" />
+            android:text="MAIN" />
 
         <Button
             android:id="@+id/btnRestore"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:enabled="false"
             android:text="Pulihkan tetapan asal" />
 
         <TextView
